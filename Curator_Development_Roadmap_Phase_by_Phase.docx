@@ -1,0 +1,1746 @@
+CURATOR
+Medical Plus
+Complete Development Roadmap
+Phase-by-Phase Build Guide  ·  From Zero to Production
+
+
+Total Timeline
+Team Size
+Tech Stack
+16-20 weeks
+2-3 Full-Stack Developers
+Next.js 14, Supabase, Qwen3-VL, Tailwind
+
+
+
+Development Approach Overview
+This roadmap breaks the entire Curator Medical Plus platform into 6 phases. Each phase is a complete, testable, deployable milestone. You can pause after any phase and have a working product — each phase adds features on top of the previous foundation.
+
+Development Principles
+Build vertically, not horizontally — complete one user flow end-to-end before moving to the next
+Deploy early and often — every phase should be deployable to staging
+Test with real data from day 1 — use production-like test files and realistic vitals
+Security is not deferred — RLS policies are written alongside each table creation
+Document as you build — update API docs and component READMEs per phase
+
+Team Structure (Recommended)
+Role
+Responsibility
+% Time
+Lead Full-Stack Dev
+Architecture, Supabase setup, core flows, code review
+100%
+Full-Stack Dev 2
+UI components, charts, AI integration, testing
+100%
+Part-time DevOps/QA
+Deployment, CI/CD, end-to-end testing
+30%
+
+
+Phase Summary
+Phase
+Goal
+Duration
+Deliverable
+Phase 0
+Project setup & foundation
+1 week
+Working Next.js + Supabase with auth
+Phase 1
+Patient core flows
+3 weeks
+Patient can upload, view records, book appointments
+Phase 2
+Doctor core flows
+3 weeks
+Doctor onboarding, patient management, prescriptions
+Phase 3
+Health analytics dashboard
+2 weeks
+Charts, vitals, AI summaries, lab graphs
+Phase 4
+Real-time & OPD
+2 weeks
+Live consultations, OPD queue, realtime sync
+Phase 5
+Polish & production
+2 weeks
+Notifications, reminders, reviews, audit logs
+Phase 6
+Testing & deployment
+2 weeks
+QA, security audit, staging → production
+
+
+
+PHASE 0
+Foundation & Setup
+Week 1 
+
+
+Phase 0: Project Foundation (Week 1)
+Set up the entire project infrastructure, authentication, and basic database schema. By the end of this phase you should have a working login system and an empty dashboard.
+
+0.1 Environment Setup
+Prerequisites
+Node.js 18+ installed
+Git configured
+GitHub account for version control
+Supabase account (free tier is sufficient for dev)
+Qwen API key (DashScope account)
+
+Step 1: Create Next.js Project
+npx create-next-app@latest curator --typescript --tailwind --app
+cd curator
+npm install @supabase/supabase-js @supabase/ssr
+npm install date-fns clsx tailwind-merge
+
+
+Step 2: Initialize Supabase
+# Install Supabase CLI
+npm install -g supabase
+
+# Login to Supabase
+supabase login
+
+# Link to your project (create one at supabase.com first)
+supabase link --project-ref your-project-ref
+
+# Start local development
+supabase start
+
+
+Step 3: Environment Variables
+# Create .env.local
+NEXT_PUBLIC_SUPABASE_URL=your-supabase-url
+NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-key
+SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
+QWEN_API_KEY=your-qwen-key
+QWEN_API_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+NEXT_PUBLIC_APP_URL=http://localhost:3000
+
+
+0.2 Database Schema (Core Tables)
+Create migration files in supabase/migrations/. Run migrations with: supabase db push
+
+-- 001_create_profiles.sql
+CREATE TABLE public.profiles (
+  id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  role text NOT NULL CHECK (role IN ('patient','doctor','admin')),
+  full_name text,
+  email text,
+  avatar_url text,
+  phone text,
+  created_at timestamptz DEFAULT now(),
+  CONSTRAINT profiles_pkey PRIMARY KEY (id)
+);
+
+-- Enable RLS
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+
+-- Users can read and update their own profile
+CREATE POLICY profiles_select_own ON public.profiles
+  FOR SELECT USING (auth.uid() = id);
+
+CREATE POLICY profiles_update_own ON public.profiles
+  FOR UPDATE USING (auth.uid() = id);
+
+
+-- 002_create_folders.sql
+CREATE TABLE public.folders (
+  id uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  name text NOT NULL,
+  parent_id uuid REFERENCES public.folders(id) ON DELETE CASCADE,
+  folder_type text CHECK (folder_type IN
+    ('specialization','clinic','reports','prescriptions')),
+  created_at timestamptz DEFAULT now()
+);
+
+ALTER TABLE public.folders ENABLE ROW LEVEL SECURITY;
+CREATE POLICY folders_own ON public.folders
+  FOR ALL USING (auth.uid() = user_id);
+
+
+0.3 Authentication Setup
+Supabase Client Configuration
+// lib/supabase/client.ts
+import { createBrowserClient } from '@supabase/ssr'
+
+export function createClient() {
+  return createBrowserClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+  )
+}
+
+
+// lib/supabase/server.ts
+import { createServerClient, type CookieOptions } from '@supabase/ssr'
+import { cookies } from 'next/headers'
+
+export async function createClient() {
+  const cookieStore = await cookies()
+  return createServerClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    {
+      cookies: {
+        get(name: string) { return cookieStore.get(name)?.value },
+        set(name: string, value: string, options: CookieOptions) {
+          cookieStore.set({ name, value, ...options })
+        },
+        remove(name: string, options: CookieOptions) {
+          cookieStore.set({ name, value: '', ...options })
+        },
+      },
+    }
+  )
+}
+
+
+Middleware for Auth
+// middleware.ts
+import { createServerClient } from '@supabase/ssr'
+import { NextResponse, type NextRequest } from 'next/server'
+
+export async function middleware(request: NextRequest) {
+  let response = NextResponse.next()
+  const supabase = createServerClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    {
+      cookies: {
+        get(name) { return request.cookies.get(name)?.value },
+        set(name, value, options) {
+          response.cookies.set({ name, value, ...options })
+        },
+        remove(name, options) {
+          response.cookies.set({ name, value: '', ...options })
+        },
+      },
+    }
+  )
+
+  const { data: { user } } = await supabase.auth.getUser()
+
+  if (!user && !request.nextUrl.pathname.startsWith('/auth')) {
+    return NextResponse.redirect(new URL('/auth/login', request.url))
+  }
+
+  return response
+}
+
+export const config = {
+  matcher: ['/patient/:path*', '/doctor/:path*'],
+}
+
+
+0.4 Basic Pages
+File Structure
+app/
+├── auth/
+│   ├── login/page.tsx
+│   └── signup/page.tsx
+├── patient/
+│   └── page.tsx          # Empty dashboard for now
+├── doctor/
+│   └── page.tsx          # Empty dashboard for now
+└── page.tsx              # Landing page
+
+
+Auth Pages (Login/Signup)
+// app/auth/login/page.tsx
+'use client'
+import { useState } from 'react'
+import { createClient } from '@/lib/supabase/client'
+import { useRouter } from 'next/navigation'
+
+export default function LoginPage() {
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const router = useRouter()
+  const supabase = createClient()
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email, password
+    })
+    if (error) { alert(error.message); return }
+
+    // Check user role and redirect
+    const { data: profile } = await supabase
+      .from('profiles').select('role').eq('id', data.user.id).single()
+
+    if (profile?.role === 'patient') router.push('/patient')
+    else if (profile?.role === 'doctor') router.push('/doctor')
+  }
+
+  return (
+    <form onSubmit={handleLogin} className="max-w-md mx-auto mt-20">
+      <h1 className="text-2xl font-bold mb-4">Login</h1>
+      <input type="email" value={email}
+        onChange={e => setEmail(e.target.value)}
+        placeholder="Email" className="w-full p-2 border mb-3" />
+      <input type="password" value={password}
+        onChange={e => setPassword(e.target.value)}
+        placeholder="Password" className="w-full p-2 border mb-3" />
+      <button type="submit" className="w-full bg-blue-600 text-white p-2">
+        Login
+      </button>
+    </form>
+  )
+}
+
+
+0.5 Phase 0 Deliverables & Testing
+Task
+Details
+Time
+Owner
+Project initialized
+Next.js + Supabase working locally
+1 day
+Dev 1
+Database tables
+profiles, folders created with RLS
+1 day
+Dev 1
+Auth flow
+Login/signup working, role-based redirect
+2 days
+Dev 1
+Basic UI shell
+Empty patient + doctor dashboards
+1 day
+Dev 2
+
+
+Test Phase 0: Create a test patient and doctor account manually in Supabase. Log in as each role and verify redirect to correct dashboard. Check RLS by trying to read another user's profile row in Supabase SQL editor — it should be blocked.
+
+
+
+PHASE 1
+Patient Core Flows
+Weeks 2-4
+
+
+Phase 1: Patient Core Flows (Weeks 2-4)
+Build the complete patient experience: upload medical records, AI parsing, folder organization, doctor search, and appointment booking. By the end of this phase, a patient can upload files, see them organized automatically, search doctors, and book appointments.
+
+1.1 Database Tables
+-- 003_create_prescriptions.sql
+CREATE TABLE public.prescriptions (
+  id uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  folder_id uuid REFERENCES public.folders(id),
+  file_url text NOT NULL,
+  detected_specialization text,
+  clinic_name text,
+  prescription_date date,
+  doctor_name text,
+  diagnosis text,
+  summary text,
+  medicines jsonb,
+  ai_processed boolean DEFAULT false,
+  ai_confidence numeric,
+  is_live boolean DEFAULT false,
+  consultation_id uuid,
+  created_at timestamptz DEFAULT now()
+);
+
+ALTER TABLE public.prescriptions ENABLE ROW LEVEL SECURITY;
+CREATE POLICY prescriptions_own ON public.prescriptions
+  FOR ALL USING (auth.uid() = user_id);
+
+
+-- 004_create_lab_reports.sql
+CREATE TABLE public.lab_reports (
+  id uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  folder_id uuid REFERENCES public.folders(id),
+  file_url text NOT NULL,
+  test_name text,
+  lab_name text,
+  report_date date,
+  result_summary text,
+  biomarkers jsonb,
+  is_critical boolean DEFAULT false,
+  created_at timestamptz DEFAULT now()
+);
+
+ALTER TABLE public.lab_reports ENABLE ROW LEVEL SECURITY;
+CREATE POLICY lab_reports_own ON public.lab_reports
+  FOR ALL USING (auth.uid() = user_id);
+
+
+-- 005_create_doctor_profiles.sql
+CREATE TABLE public.doctor_profiles (
+  id uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
+  user_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,
+  doctor_code text UNIQUE,
+  full_name text NOT NULL,
+  specialization text,
+  clinic_name text,
+  consultation_fee integer,
+  bio text,
+  avg_rating numeric(3,2) DEFAULT 0,
+  total_reviews integer DEFAULT 0,
+  is_available_now boolean DEFAULT false,
+  verification_status text DEFAULT 'pending'
+    CHECK (verification_status IN ('pending','verified','rejected')),
+  created_at timestamptz DEFAULT now()
+);
+
+ALTER TABLE public.doctor_profiles ENABLE ROW LEVEL SECURITY;
+CREATE POLICY doctor_profiles_public_read ON public.doctor_profiles
+  FOR SELECT USING (verification_status = 'verified');
+CREATE POLICY doctor_profiles_own ON public.doctor_profiles
+  FOR ALL USING (auth.uid() = user_id);
+
+
+-- 006_create_appointments.sql
+CREATE TABLE public.appointments (
+  id uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
+  doctor_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,
+  patient_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,
+  appointment_date date NOT NULL,
+  time_slot text NOT NULL,
+  mode text CHECK (mode IN ('online','offline')),
+  status text DEFAULT 'booked'
+    CHECK (status IN ('booked','confirmed','completed','cancelled','no_show')),
+  reason text,
+  meeting_link text,
+  created_at timestamptz DEFAULT now(),
+  UNIQUE (doctor_id, appointment_date, time_slot)
+);
+
+ALTER TABLE public.appointments ENABLE ROW LEVEL SECURITY;
+CREATE POLICY appointments_parties ON public.appointments
+  FOR ALL USING (auth.uid() = patient_id OR auth.uid() = doctor_id);
+
+
+1.2 File Upload & Storage
+Supabase Storage Buckets
+-- Run in Supabase SQL Editor
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('prescriptions', 'prescriptions', false);
+
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('lab-reports', 'lab-reports', false);
+
+-- Storage policies: users can upload to their own folder
+CREATE POLICY "Users upload own files"
+  ON storage.objects FOR INSERT
+  WITH CHECK (bucket_id = 'prescriptions'
+    AND (storage.foldername(name))[1] = auth.uid()::text);
+
+CREATE POLICY "Users read own files"
+  ON storage.objects FOR SELECT
+  USING (bucket_id = 'prescriptions'
+    AND (storage.foldername(name))[1] = auth.uid()::text);
+
+
+Upload Component
+// components/patient/RecordUpload.tsx
+'use client'
+import { useState } from 'react'
+import { createClient } from '@/lib/supabase/client'
+
+export default function RecordUpload() {
+  const [file, setFile] = useState<File | null>(null)
+  const [type, setType] = useState<'prescription'|'lab_report'>('prescription')
+  const supabase = createClient()
+
+  const handleUpload = async () => {
+    if (!file) return
+
+    // 1. Upload to storage
+    const bucket = type === 'prescription' ? 'prescriptions' : 'lab-reports'
+    const { data: user } = await supabase.auth.getUser()
+    const path = `${user.user!.id}/${Date.now()}_${file.name}`
+
+    const { data: uploadData, error } = await supabase.storage
+      .from(bucket).upload(path, file)
+
+    if (error) { alert(error.message); return }
+
+    // 2. Get signed URL
+    const { data: urlData } = await supabase.storage
+      .from(bucket).createSignedUrl(path, 3600)
+
+    // 3. Send to AI parsing API
+    const res = await fetch('/api/ai/parse', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file_url: urlData!.signedUrl, type })
+    })
+
+    const parsed = await res.json()
+    console.log('AI parsed data:', parsed)
+    // Show form with pre-filled data for user to confirm
+  }
+
+  return (
+    <div className="p-4 border rounded">
+      <select onChange={e => setType(e.target.value as any)}>
+        <option value="prescription">Prescription</option>
+        <option value="lab_report">Lab Report</option>
+      </select>
+      <input type="file" onChange={e => setFile(e.target.files?.[0] || null)} />
+      <button onClick={handleUpload} className="bg-blue-600 text-white px-4 py-2">
+        Upload & Parse
+      </button>
+    </div>
+  )
+}
+
+
+1.3 AI Parsing Integration
+// app/api/ai/parse/route.ts
+import { NextRequest, NextResponse } from 'next/server'
+
+export async function POST(req: NextRequest) {
+  const { file_url, type } = await req.json()
+
+  // Fetch file from signed URL
+  const fileRes = await fetch(file_url)
+  const fileBuffer = await fileRes.arrayBuffer()
+  const base64 = Buffer.from(fileBuffer).toString('base64')
+
+  // Call Qwen3-VL
+  const prompt = type === 'prescription'
+    ? PRESCRIPTION_PROMPT : LAB_REPORT_PROMPT
+
+  const response = await fetch(process.env.QWEN_API_URL!, {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${process.env.QWEN_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model: 'qwen-vl-plus',
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${base64}` } },
+          { type: 'text', text: prompt }
+        ]
+      }]
+    })
+  })
+
+  const data = await response.json()
+  const extracted = JSON.parse(data.choices[0].message.content)
+
+  return NextResponse.json(extracted)
+}
+
+const PRESCRIPTION_PROMPT = `Extract and return ONLY valid JSON:
+{
+  "doctor_name": string | null,
+  "clinic_name": string | null,
+  "specialization": string | null,
+  "prescription_date": "YYYY-MM-DD" | null,
+  "diagnosis": string | null,
+  "medicines": [{"name": string, "dose": string, "frequency": string, "duration": string}],
+  "confidence": number
+}`
+
+const LAB_REPORT_PROMPT = `Extract and return ONLY valid JSON:
+{
+  "test_name": string,
+  "lab_name": string,
+  "report_date": "YYYY-MM-DD",
+  "biomarkers": [{"name": string, "value": number, "unit": string, "normal_min": number, "normal_max": number}],
+  "is_critical": boolean,
+  "confidence": number
+}`
+
+
+1.4 Folder Organization Logic
+// lib/folders.ts
+import { createClient } from '@/lib/supabase/server'
+
+export async function getOrCreateFolder(
+  userId: string,
+  specialization: string,
+  clinic: string
+) {
+  const supabase = await createClient()
+
+  // Find or create specialization folder
+  let { data: specFolder } = await supabase
+    .from('folders')
+    .select('id')
+    .eq('user_id', userId)
+    .eq('name', specialization)
+    .eq('folder_type', 'specialization')
+    .is('parent_id', null)
+    .single()
+
+  if (!specFolder) {
+    const { data } = await supabase.from('folders').insert({
+      user_id: userId,
+      name: specialization,
+      folder_type: 'specialization'
+    }).select().single()
+    specFolder = data
+  }
+
+  // Find or create clinic folder under specialization
+  let { data: clinicFolder } = await supabase
+    .from('folders')
+    .select('id')
+    .eq('user_id', userId)
+    .eq('name', clinic)
+    .eq('folder_type', 'clinic')
+    .eq('parent_id', specFolder!.id)
+    .single()
+
+  if (!clinicFolder) {
+    const { data } = await supabase.from('folders').insert({
+      user_id: userId,
+      name: clinic,
+      folder_type: 'clinic',
+      parent_id: specFolder!.id
+    }).select().single()
+    clinicFolder = data
+  }
+
+  return clinicFolder!.id
+}
+
+
+1.5 Doctor Search & Booking
+// app/patient/doctors/page.tsx
+'use client'
+import { useState, useEffect } from 'react'
+import { createClient } from '@/lib/supabase/client'
+
+export default function DoctorSearch() {
+  const [doctors, setDoctors] = useState<any[]>([])
+  const [search, setSearch] = useState('')
+  const supabase = createClient()
+
+  useEffect(() => {
+    supabase.from('doctor_profiles')
+      .select('*')
+      .eq('verification_status', 'verified')
+      .ilike('full_name', `%${search}%`)
+      .then(({ data }) => setDoctors(data || []))
+  }, [search])
+
+  return (
+    <div className="p-6">
+      <input
+        type="text"
+        placeholder="Search doctors..."
+        value={search}
+        onChange={e => setSearch(e.target.value)}
+        className="w-full p-3 border rounded mb-4"
+      />
+      <div className="grid grid-cols-2 gap-4">
+        {doctors.map(doc => (
+          <div key={doc.id} className="border p-4 rounded">
+            <h3 className="font-bold">{doc.full_name}</h3>
+            <p className="text-sm text-gray-600">{doc.specialization}</p>
+            <p className="text-sm">₹{doc.consultation_fee}</p>
+            <button className="mt-2 bg-blue-600 text-white px-3 py-1 rounded">
+              Book Appointment
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+
+1.6 Phase 1 Deliverables & Testing
+Task
+Details
+Time
+Owner
+File upload UI
+Upload component with file validation
+2 days
+Dev 2
+AI parsing API
+/api/ai/parse endpoint with Qwen3-VL
+3 days
+Dev 1
+Folder logic
+Auto-create specialization → clinic hierarchy
+2 days
+Dev 1
+Records page
+View uploaded files grouped by folder
+2 days
+Dev 2
+Doctor profiles
+DB table + RLS + search page
+2 days
+Dev 1
+Appointment booking
+Time slot selector + INSERT appointments
+3 days
+Dev 2
+Dashboard widgets
+Latest prescription + next appointment cards
+2 days
+Dev 2
+
+
+Test Phase 1: Upload 5 test prescription PDFs and 3 lab reports. Verify AI parsing extracts correct fields. Check folder structure in Supabase — should see specialization folders with clinic subfolders. Search for a test doctor and book an appointment. Verify appointment row created with correct status.
+
+
+
+PHASE 2
+Doctor Core Flows
+Weeks 5-7
+
+
+Phase 2: Doctor Core Flows (Weeks 5-7)
+Build the doctor-side experience: onboarding with document upload, access request system, patient management, and prescription writing. By the end of this phase, doctors can onboard, receive access requests from patients, view patient records, and write prescriptions.
+
+2.1 Database Tables
+-- 007_create_access_requests.sql
+CREATE TABLE public.access_requests (
+  id uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
+  patient_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,
+  doctor_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,
+  status text DEFAULT 'pending'
+    CHECK (status IN ('pending','approved','rejected','revoked')),
+  message text,
+  expires_at timestamptz,
+  reviewed_at timestamptz,
+  created_at timestamptz DEFAULT now()
+);
+
+ALTER TABLE public.access_requests ENABLE ROW LEVEL SECURITY;
+CREATE POLICY access_requests_parties ON public.access_requests
+  FOR ALL USING (auth.uid() = patient_id OR auth.uid() = doctor_id);
+
+
+-- Update prescriptions RLS to allow doctor access
+CREATE POLICY prescriptions_doctor_read ON public.prescriptions
+  FOR SELECT USING (
+    EXISTS (
+      SELECT 1 FROM public.access_requests ar
+      WHERE ar.patient_id = prescriptions.user_id
+        AND ar.doctor_id = auth.uid()
+        AND ar.status = 'approved'
+    )
+  );
+
+-- Same for lab_reports
+CREATE POLICY lab_reports_doctor_read ON public.lab_reports
+  FOR SELECT USING (
+    EXISTS (
+      SELECT 1 FROM public.access_requests ar
+      WHERE ar.patient_id = lab_reports.user_id
+        AND ar.doctor_id = auth.uid()
+        AND ar.status = 'approved'
+    )
+  );
+
+
+2.2 Doctor Onboarding Flow
+Onboarding Page (Multi-step Form)
+// app/doctor/onboarding/page.tsx
+'use client'
+import { useState } from 'react'
+import { createClient } from '@/lib/supabase/client'
+
+export default function DoctorOnboarding() {
+  const [step, setStep] = useState(1)
+  const [formData, setFormData] = useState({
+    full_name: '',
+    specialization: '',
+    clinic_name: '',
+    consultation_fee: 500,
+    bio: '',
+  })
+
+  const supabase = createClient()
+
+  const handleSubmit = async () => {
+    const { data: user } = await supabase.auth.getUser()
+    const doctor_code = `DR${Math.random().toString(36).substr(2, 8).toUpperCase()}`
+
+    await supabase.from('doctor_profiles').insert({
+      user_id: user.user!.id,
+      doctor_code,
+      ...formData,
+      verification_status: 'pending'
+    })
+
+    alert('Profile created! Pending verification.')
+    window.location.href = '/doctor'
+  }
+
+  return (
+    <div className="max-w-2xl mx-auto p-6">
+      <h1 className="text-2xl font-bold mb-6">Doctor Onboarding</h1>
+      {step === 1 && (
+        <div>
+          <input placeholder="Full Name" className="w-full p-2 border mb-3"
+            value={formData.full_name}
+            onChange={e => setFormData({...formData, full_name: e.target.value})} />
+          <input placeholder="Specialization" className="w-full p-2 border mb-3"
+            value={formData.specialization}
+            onChange={e => setFormData({...formData, specialization: e.target.value})} />
+          <button onClick={() => setStep(2)} className="bg-blue-600 text-white px-4 py-2">
+            Next
+          </button>
+        </div>
+      )}
+      {step === 2 && (
+        <div>
+          <input placeholder="Clinic Name" className="w-full p-2 border mb-3"
+            value={formData.clinic_name}
+            onChange={e => setFormData({...formData, clinic_name: e.target.value})} />
+          <input type="number" placeholder="Fee (₹)" className="w-full p-2 border mb-3"
+            value={formData.consultation_fee}
+            onChange={e => setFormData({...formData, consultation_fee: parseInt(e.target.value)})} />
+          <textarea placeholder="Bio" className="w-full p-2 border mb-3"
+            value={formData.bio}
+            onChange={e => setFormData({...formData, bio: e.target.value})} />
+          <button onClick={handleSubmit} className="bg-green-600 text-white px-4 py-2">
+            Complete Onboarding
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+
+2.3 Access Request System
+Patient Sends Request
+// components/patient/RequestAccess.tsx
+async function sendAccessRequest(doctorId: string) {
+  const supabase = createClient()
+  const { data: user } = await supabase.auth.getUser()
+
+  await supabase.from('access_requests').insert({
+    patient_id: user.user!.id,
+    doctor_id: doctorId,
+    status: 'pending',
+    message: 'Please grant access to my medical records.'
+  })
+
+  alert('Access request sent!')
+}
+
+
+Doctor Reviews Requests
+// app/doctor/page.tsx — Access Requests Tab
+'use client'
+import { useState, useEffect } from 'react'
+import { createClient } from '@/lib/supabase/client'
+
+export default function DoctorDashboard() {
+  const [requests, setRequests] = useState<any[]>([])
+  const supabase = createClient()
+
+  useEffect(() => {
+    supabase.auth.getUser().then(({ data }) => {
+      supabase.from('access_requests')
+        .select('*, profiles:patient_id(full_name)')
+        .eq('doctor_id', data.user!.id)
+        .eq('status', 'pending')
+        .then(({ data }) => setRequests(data || []))
+    })
+  }, [])
+
+  const handleApprove = async (id: string) => {
+    await supabase.from('access_requests')
+      .update({ status: 'approved', reviewed_at: new Date().toISOString() })
+      .eq('id', id)
+    setRequests(requests.filter(r => r.id !== id))
+  }
+
+  return (
+    <div className="p-6">
+      <h2 className="text-xl font-bold mb-4">Pending Access Requests</h2>
+      {requests.map(req => (
+        <div key={req.id} className="border p-4 mb-3 rounded">
+          <p className="font-semibold">{req.profiles.full_name}</p>
+          <p className="text-sm text-gray-600">{req.message}</p>
+          <button onClick={() => handleApprove(req.id)}
+            className="mt-2 bg-green-600 text-white px-3 py-1 rounded">
+            Approve
+          </button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+
+2.4 Patient Detail View
+// app/doctor/patients/[id]/page.tsx
+'use client'
+import { useState, useEffect } from 'react'
+import { createClient } from '@/lib/supabase/client'
+
+export default function PatientDetail({ params }: { params: { id: string } }) {
+  const [prescriptions, setPrescriptions] = useState<any[]>([])
+  const [labReports, setLabReports] = useState<any[]>([])
+  const supabase = createClient()
+
+  useEffect(() => {
+    // Fetch patient's prescriptions
+    supabase.from('prescriptions')
+      .select('*')
+      .eq('user_id', params.id)
+      .order('created_at', { ascending: false })
+      .then(({ data }) => setPrescriptions(data || []))
+
+    // Fetch patient's lab reports
+    supabase.from('lab_reports')
+      .select('*')
+      .eq('user_id', params.id)
+      .order('created_at', { ascending: false })
+      .then(({ data }) => setLabReports(data || []))
+  }, [params.id])
+
+  return (
+    <div className="p-6">
+      <h1 className="text-2xl font-bold mb-6">Patient Records</h1>
+
+      <h2 className="text-xl font-semibold mb-3">Prescriptions</h2>
+      {prescriptions.map(rx => (
+        <div key={rx.id} className="border p-3 mb-2 rounded">
+          <p><strong>Diagnosis:</strong> {rx.diagnosis}</p>
+          <p><strong>Date:</strong> {rx.prescription_date}</p>
+        </div>
+      ))}
+
+      <h2 className="text-xl font-semibold mt-6 mb-3">Lab Reports</h2>
+      {labReports.map(lab => (
+        <div key={lab.id} className="border p-3 mb-2 rounded">
+          <p><strong>Test:</strong> {lab.test_name}</p>
+          <p><strong>Lab:</strong> {lab.lab_name}</p>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+
+2.5 Phase 2 Deliverables & Testing
+Task
+Details
+Time
+Owner
+Doctor onboarding
+Multi-step form + profile creation
+3 days
+Dev 2
+Access request flow
+Patient sends, doctor approves UI
+2 days
+Dev 1
+RLS policies
+Update prescriptions/lab_reports for doctor read
+1 day
+Dev 1
+Doctor dashboard
+Access requests tab + approved patients list
+3 days
+Dev 2
+Patient detail page
+View all records for one patient
+2 days
+Dev 2
+Prescription editor
+Form to write new prescription (not live yet)
+3 days
+Dev 1
+
+
+Test Phase 2: Onboard a test doctor. As patient, send access request to doctor. Log in as doctor, approve request. Navigate to patient detail page and verify you can see their prescriptions and lab reports. Try accessing a patient you haven't approved — should see nothing (RLS blocks).
+
+
+
+PHASE 3
+Health Analytics Dashboard
+Weeks 8-9
+
+
+Phase 3: Health Analytics Dashboard (Weeks 8-9)
+Build the visual health analytics system: vitals logging, trend charts, lab report biomarker graphs, and AI-generated health summaries. This is the most visually rich phase.
+
+3.1 Database Tables
+-- 008_create_health_vitals.sql
+CREATE TABLE public.health_vitals (
+  id uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
+  patient_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,
+  recorded_at timestamptz DEFAULT now(),
+  blood_pressure_systolic integer,
+  blood_pressure_diastolic integer,
+  heart_rate integer,
+  blood_glucose numeric(6,2),
+  spo2 integer,
+  temperature_c numeric(4,2),
+  weight_kg numeric(5,2),
+  notes text
+);
+
+ALTER TABLE public.health_vitals ENABLE ROW LEVEL SECURITY;
+CREATE POLICY hv_own ON public.health_vitals
+  FOR ALL USING (auth.uid() = patient_id);
+CREATE POLICY hv_doctor_read ON public.health_vitals
+  FOR SELECT USING (
+    EXISTS (
+      SELECT 1 FROM public.access_requests ar
+      WHERE ar.patient_id = health_vitals.patient_id
+        AND ar.doctor_id = auth.uid()
+        AND ar.status = 'approved'
+    )
+  );
+
+
+-- 009_create_health_summaries.sql
+CREATE TABLE public.health_summaries (
+  id uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
+  patient_id uuid REFERENCES auth.users(id) ON DELETE CASCADE UNIQUE,
+  summary_json jsonb NOT NULL,
+  generated_at timestamptz DEFAULT now()
+);
+
+ALTER TABLE public.health_summaries ENABLE ROW LEVEL SECURITY;
+CREATE POLICY hs_own ON public.health_summaries
+  FOR ALL USING (auth.uid() = patient_id);
+
+
+3.2 Vitals Logging UI
+// app/patient/vitals/new/page.tsx
+'use client'
+import { useState } from 'react'
+import { createClient } from '@/lib/supabase/client'
+
+export default function LogVitals() {
+  const [vitals, setVitals] = useState({
+    blood_pressure_systolic: 120,
+    blood_pressure_diastolic: 80,
+    heart_rate: 72,
+    blood_glucose: 100,
+    spo2: 98,
+  })
+
+  const supabase = createClient()
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const { data: user } = await supabase.auth.getUser()
+
+    await supabase.from('health_vitals').insert({
+      patient_id: user.user!.id,
+      ...vitals
+    })
+
+    // Invalidate health summary cache
+    await supabase.from('health_summaries').delete().eq('patient_id', user.user!.id)
+
+    alert('Vitals logged successfully!')
+    window.location.href = '/patient/health'
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="max-w-md mx-auto p-6">
+      <h1 className="text-2xl font-bold mb-4">Log Vitals</h1>
+      <label className="block mb-3">
+        Blood Pressure (Systolic)
+        <input type="number" className="w-full p-2 border"
+          value={vitals.blood_pressure_systolic}
+          onChange={e => setVitals({...vitals, blood_pressure_systolic: parseInt(e.target.value)})} />
+      </label>
+      {/* ... other inputs ... */}
+      <button type="submit" className="w-full bg-blue-600 text-white p-2 mt-4">
+        Save Vitals
+      </button>
+    </form>
+  )
+}
+
+
+3.3 Chart Components (Chart.js)
+// Install Chart.js
+npm install chart.js react-chartjs-2
+
+
+// components/charts/BPChart.tsx
+'use client'
+import { Line } from 'react-chartjs-2'
+import { Chart, registerables } from 'chart.js'
+Chart.register(...registerables)
+
+export default function BPChart({ vitals }: { vitals: any[] }) {
+  const data = {
+    labels: vitals.map(v => new Date(v.recorded_at).toLocaleDateString()),
+    datasets: [
+      {
+        label: 'Systolic',
+        data: vitals.map(v => v.blood_pressure_systolic),
+        borderColor: '#378add',
+        backgroundColor: 'rgba(55,138,221,0.1)',
+      },
+      {
+        label: 'Diastolic',
+        data: vitals.map(v => v.blood_pressure_diastolic),
+        borderColor: '#1d9e75',
+        backgroundColor: 'rgba(29,158,117,0.1)',
+      }
+    ]
+  }
+
+  return <Line data={data} options={{ responsive: true }} />
+}
+
+
+3.4 AI Health Summary
+// app/api/ai/health-summary/route.ts
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient } from '@/lib/supabase/server'
+
+export async function POST(req: NextRequest) {
+  const { patient_id } = await req.json()
+  const supabase = await createClient()
+
+  // Check cache first
+  const { data: cached } = await supabase
+    .from('health_summaries')
+    .select('*')
+    .eq('patient_id', patient_id)
+    .single()
+
+  if (cached) return NextResponse.json(cached.summary_json)
+
+  // Fetch latest vitals
+  const { data: vitals } = await supabase
+    .from('health_vitals')
+    .select('*')
+    .eq('patient_id', patient_id)
+    .order('recorded_at', { ascending: false })
+    .limit(30)
+
+  // Fetch latest lab report
+  const { data: labReport } = await supabase
+    .from('lab_reports')
+    .select('*')
+    .eq('user_id', patient_id)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .single()
+
+  // Call AI API
+  const summary = await generateHealthSummary({ vitals, labReport })
+
+  // Cache result
+  await supabase.from('health_summaries').insert({
+    patient_id,
+    summary_json: summary
+  })
+
+  return NextResponse.json(summary)
+}
+
+async function generateHealthSummary(data: any) {
+  // Call Claude or Qwen API with prompt
+  const prompt = `Analyze this patient data and return ONLY valid JSON:
+  {
+    "overall_status": { "title": string, "summary": string, "severity": "good"|"attention"|"concern" },
+    "lab_findings": { "title": string, "summary": string, "flagged_items": string[] },
+    "medication_adherence": { "title": string, "summary": string, "adherence_pct": number }
+  }
+  Patient data: ${JSON.stringify(data)}`
+
+  // ... AI API call logic
+  return { /* AI response */ }
+}
+
+
+3.5 Phase 3 Deliverables & Testing
+Task
+Details
+Time
+Owner
+Vitals logging
+Form to manually enter vitals
+2 days
+Dev 2
+BP trend chart
+Line chart with Chart.js
+1 day
+Dev 2
+Glucose chart
+Line chart for blood glucose
+1 day
+Dev 2
+Biomarker bar chart
+Lab report comparison chart
+2 days
+Dev 2
+AI summary API
+/api/ai/health-summary with caching
+3 days
+Dev 1
+Health dashboard page
+All charts + AI panel assembled
+3 days
+Dev 2
+
+
+Test Phase 3: Log vitals for 30 consecutive days (use a script to INSERT test data). Open /patient/health and verify all 4 charts render correctly with realistic trends. Check AI summary API returns valid JSON. Upload a lab report with biomarkers and verify the bar chart shows patient value vs. normal range.
+
+
+
+PHASE 4
+Real-Time & Live OPD
+Weeks 10-11
+
+
+Phase 4: Real-Time Features & Live OPD (Weeks 10-11)
+Implement Supabase Realtime for live prescription syncing during consultations, build the OPD queue system, and enable real-time notifications. This is the most technically complex phase.
+
+4.1 Database Tables
+-- 010_create_opd_sessions.sql
+CREATE TABLE public.opd_sessions (
+  id uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
+  doctor_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,
+  patient_id uuid REFERENCES auth.users(id),
+  started_at timestamptz DEFAULT now(),
+  ended_at timestamptz,
+  status text DEFAULT 'active'
+    CHECK (status IN ('active','completed','abandoned')),
+  doctor_notes text,
+  session_type text DEFAULT 'opd' CHECK (session_type IN ('opd','followup'))
+);
+
+ALTER TABLE public.opd_sessions ENABLE ROW LEVEL SECURITY;
+CREATE POLICY opd_doctor ON public.opd_sessions
+  FOR ALL USING (auth.uid() = doctor_id OR auth.uid() = patient_id);
+
+
+4.2 Supabase Realtime Setup
+Enable Realtime on Tables
+-- Run in Supabase SQL Editor
+ALTER PUBLICATION supabase_realtime ADD TABLE prescriptions;
+ALTER PUBLICATION supabase_realtime ADD TABLE notifications;
+ALTER PUBLICATION supabase_realtime ADD TABLE opd_sessions;
+
+
+Live Prescription Component (Patient Side)
+// components/patient/LivePrescription.tsx
+'use client'
+import { useState, useEffect } from 'react'
+import { createClient } from '@/lib/supabase/client'
+
+export default function LivePrescription({ patientId }: { patientId: string }) {
+  const [prescription, setPrescription] = useState<any>(null)
+  const supabase = createClient()
+
+  useEffect(() => {
+    // Subscribe to live prescription changes
+    const channel = supabase
+      .channel('live-rx')
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'prescriptions',
+        filter: `user_id=eq.${patientId},is_live=eq.true`
+      }, (payload) => {
+        console.log('Live prescription update:', payload)
+        setPrescription(payload.new)
+      })
+      .subscribe()
+
+    return () => { supabase.removeChannel(channel) }
+  }, [patientId])
+
+  if (!prescription) return <p>Waiting for prescription...</p>
+
+  return (
+    <div className="border p-4 rounded">
+      <h3 className="font-bold">Live Prescription</h3>
+      <p><strong>Diagnosis:</strong> {prescription.diagnosis}</p>
+      <p><strong>Medicines:</strong></p>
+      <ul>
+        {prescription.medicines?.map((m: any, i: number) => (
+          <li key={i}>{m.name} - {m.dose} - {m.frequency}</li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+
+4.3 OPD Queue System
+// app/doctor/page.tsx — OPD Tab
+'use client'
+import { useState, useEffect } from 'react'
+import { createClient } from '@/lib/supabase/client'
+
+export default function OPDQueue() {
+  const [queue, setQueue] = useState<any[]>([])
+  const [currentSession, setCurrentSession] = useState<any>(null)
+  const supabase = createClient()
+
+  useEffect(() => {
+    // Fetch today's confirmed appointments
+    const today = new Date().toISOString().split('T')[0]
+    supabase.from('appointments')
+      .select('*, profiles:patient_id(full_name)')
+      .eq('appointment_date', today)
+      .eq('status', 'confirmed')
+      .then(({ data }) => setQueue(data || []))
+  }, [])
+
+  const startSession = async (appointment: any) => {
+    const { data: user } = await supabase.auth.getUser()
+    const { data } = await supabase.from('opd_sessions').insert({
+      doctor_id: user.user!.id,
+      patient_id: appointment.patient_id,
+      status: 'active'
+    }).select().single()
+
+    setCurrentSession(data)
+  }
+
+  return (
+    <div className="p-6">
+      <h2 className="text-xl font-bold mb-4">OPD Queue</h2>
+      {queue.map(apt => (
+        <div key={apt.id} className="border p-3 mb-2 rounded">
+          <p>{apt.profiles.full_name} - {apt.time_slot}</p>
+          <button onClick={() => startSession(apt)}
+            className="bg-green-600 text-white px-3 py-1 rounded mt-2">
+            Start Consultation
+          </button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+
+4.4 Phase 4 Deliverables & Testing
+Task
+Details
+Time
+Owner
+Realtime setup
+Enable realtime on tables, test subscriptions
+1 day
+Dev 1
+Live prescription
+Patient component with realtime updates
+2 days
+Dev 2
+OPD queue
+Doctor queue view + start session logic
+2 days
+Dev 1
+Prescription editor
+Doctor writes RX, INSERT with is_live=true
+2 days
+Dev 1
+Session end flow
+UPDATE session status, set is_live=false
+1 day
+Dev 1
+Notifications realtime
+Subscribe to notifications table
+2 days
+Dev 2
+
+
+Test Phase 4: Start an OPD session as a doctor. Have a patient open the /patient/consultation/[id] page. As doctor, type a prescription and save. Patient should see it appear instantly without page refresh. End session. Verify prescription saved with is_live=false.
+
+
+
+PHASE 5
+Polish & Features
+Weeks 12-13
+
+
+Phase 5: Polish & Production Features (Weeks 12-13)
+Add notifications system, medication reminders, doctor reviews, and audit logging. These are essential for a production-ready platform.
+
+5.1 Database Tables
+-- 011_create_notifications.sql
+CREATE TABLE public.notifications (
+  id uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
+  user_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,
+  title text,
+  message text,
+  type text DEFAULT 'general'
+    CHECK (type IN ('general','appointment','prescription',
+           'reminder','access_request','lab_result')),
+  action_url text,
+  is_read boolean DEFAULT false,
+  created_at timestamptz DEFAULT now()
+);
+
+-- 012_create_medication_reminders.sql
+CREATE TABLE public.medication_reminders (
+  id uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
+  user_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,
+  prescription_id uuid REFERENCES public.prescriptions(id),
+  medicine_name text NOT NULL,
+  dose text,
+  reminder_time time NOT NULL,
+  days_of_week text[],
+  is_active boolean DEFAULT true,
+  created_at timestamptz DEFAULT now()
+);
+
+-- 013_create_reviews.sql
+CREATE TABLE public.reviews (
+  id uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
+  doctor_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,
+  patient_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,
+  appointment_id uuid REFERENCES public.appointments(id),
+  rating integer CHECK (rating BETWEEN 1 AND 5),
+  comment text,
+  is_anonymous boolean DEFAULT false,
+  created_at timestamptz DEFAULT now(),
+  UNIQUE (patient_id, appointment_id)
+);
+
+-- Trigger to update doctor avg_rating
+CREATE OR REPLACE FUNCTION update_doctor_rating()
+RETURNS TRIGGER AS $$
+BEGIN
+  UPDATE doctor_profiles
+  SET
+    avg_rating = (SELECT ROUND(AVG(rating)::numeric, 2)
+      FROM reviews WHERE doctor_id = NEW.doctor_id),
+    total_reviews = (SELECT COUNT(*) FROM reviews WHERE doctor_id = NEW.doctor_id)
+  WHERE user_id = NEW.doctor_id;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER after_review_insert
+  AFTER INSERT ON public.reviews
+  FOR EACH ROW EXECUTE FUNCTION update_doctor_rating();
+
+-- 014_create_audit_logs.sql
+CREATE TABLE public.audit_logs (
+  id uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
+  actor_id uuid REFERENCES auth.users(id),
+  action text NOT NULL,
+  resource text,
+  resource_id uuid,
+  ip_address text,
+  created_at timestamptz DEFAULT now()
+);
+
+
+5.2 Notification System
+// components/Notifications.tsx
+'use client'
+import { useState, useEffect } from 'react'
+import { createClient } from '@/lib/supabase/client'
+
+export default function Notifications() {
+  const [notifications, setNotifications] = useState<any[]>([])
+  const supabase = createClient()
+
+  useEffect(() => {
+    supabase.auth.getUser().then(({ data }) => {
+      supabase.from('notifications')
+        .select('*')
+        .eq('user_id', data.user!.id)
+        .eq('is_read', false)
+        .order('created_at', { ascending: false })
+        .then(({ data }) => setNotifications(data || []))
+
+      // Subscribe to new notifications
+      const channel = supabase
+        .channel(`notif:${data.user!.id}`)
+        .on('postgres_changes', {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'notifications',
+          filter: `user_id=eq.${data.user!.id}`
+        }, (payload) => {
+          setNotifications(prev => [payload.new, ...prev])
+        })
+        .subscribe()
+
+      return () => { supabase.removeChannel(channel) }
+    })
+  }, [])
+
+  const markRead = async (id: string) => {
+    await supabase.from('notifications')
+      .update({ is_read: true })
+      .eq('id', id)
+    setNotifications(notifications.filter(n => n.id !== id))
+  }
+
+  return (
+    <div className="absolute right-0 mt-2 w-80 bg-white border shadow-lg rounded">
+      {notifications.map(n => (
+        <div key={n.id} className="p-3 border-b hover:bg-gray-50">
+          <p className="font-semibold">{n.title}</p>
+          <p className="text-sm text-gray-600">{n.message}</p>
+          <button onClick={() => markRead(n.id)} className="text-xs text-blue-600">
+            Mark as read
+          </button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+
+5.3 Medication Reminders (Edge Function)
+// supabase/functions/medication-reminders/index.ts
+import { createClient } from '@supabase/supabase-js'
+
+Deno.serve(async (req) => {
+  const supabase = createClient(
+    Deno.env.get('SUPABASE_URL')!,
+    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
+  )
+
+  const now = new Date()
+  const currentTime = now.toTimeString().slice(0, 5) // HH:MM
+
+  // Find active reminders for this time
+  const { data: reminders } = await supabase
+    .from('medication_reminders')
+    .select('*')
+    .eq('is_active', true)
+    .eq('reminder_time', currentTime)
+
+  for (const reminder of reminders || []) {
+    await supabase.from('notifications').insert({
+      user_id: reminder.user_id,
+      title: 'Medication Reminder',
+      message: `Time to take ${reminder.medicine_name} - ${reminder.dose}`,
+      type: 'reminder'
+    })
+  }
+
+  return new Response('OK', { status: 200 })
+})
+
+
+Deploy this Edge Function and set a cron trigger to run every 15 minutes: supabase functions deploy medication-reminders --no-verify-jwt && supabase secrets set CRON_SECRET=your-secret
+
+
+5.4 Phase 5 Deliverables & Testing
+Task
+Details
+Time
+Owner
+Notifications UI
+Bell icon + dropdown with realtime updates
+2 days
+Dev 2
+Reminders cron
+Edge function + deploy to Supabase
+2 days
+Dev 1
+Review system
+Post-appointment review form + trigger
+2 days
+Dev 2
+Audit logging
+INSERT on every sensitive action
+1 day
+Dev 1
+Emergency contact
+Add to profiles, UI on patient dashboard
+1 day
+Dev 2
+
+
+
+PHASE 6
+Testing & Deployment
+Weeks 14-15
+
+
+Phase 6: Testing & Production Deployment (Weeks 14-15)
+Comprehensive testing, security audit, performance optimization, and deployment to production. This phase ensures the platform is production-ready.
+
+6.1 Testing Checklist
+Test Category
+What to Test
+Tools
+Unit Tests
+API routes, utility functions, folder logic
+Jest, Vitest
+Integration Tests
+Upload → AI parse → DB save flow
+Playwright
+E2E Tests
+Full patient journey, full doctor journey
+Playwright
+RLS Tests
+Try accessing other users' data via SQL
+Supabase SQL
+Performance
+Page load times, chart rendering speed
+Lighthouse
+Security
+SQL injection, XSS, CSRF, file upload validation
+Manual + OWASP ZAP
+
+
+6.2 Security Audit
+Key Security Checks
+All RLS policies enabled and tested on every table
+File upload validates MIME type and size server-side
+Signed URLs expire in 1 hour, never expose storage paths
+Environment variables never committed to Git (.env.local in .gitignore)
+API routes validate auth tokens via Supabase middleware
+No SQL injection vectors (all queries use Supabase client, not raw SQL)
+All user input sanitized before rendering (React auto-escapes)
+
+6.3 Performance Optimization
+Enable Next.js production build optimizations
+Lazy-load Chart.js components with dynamic imports
+Cache AI health summaries for 1 hour per user
+Add database indexes on frequently queried columns (user_id, created_at)
+Use Supabase connection pooling for API routes
+Compress images in storage buckets (configure bucket settings)
+
+6.4 Deployment Steps
+1. Deploy Database Migrations
+# Push all migrations to production Supabase
+supabase db push --project-ref production-ref
+
+# Verify all tables and RLS policies
+supabase db diff --linked
+
+
+2. Deploy Edge Functions
+supabase functions deploy medication-reminders --project-ref production-ref
+supabase secrets set --project-ref production-ref QWEN_API_KEY=xxx
+
+
+3. Deploy Next.js App
+# Deploy to Vercel
+vercel --prod
+
+# Set environment variables in Vercel dashboard:
+NEXT_PUBLIC_SUPABASE_URL=...
+NEXT_PUBLIC_SUPABASE_ANON_KEY=...
+SUPABASE_SERVICE_ROLE_KEY=...
+QWEN_API_KEY=...
+
+
+4. Set Up Monitoring
+Enable Supabase logs and alerts
+Set up Vercel analytics
+Configure error tracking (Sentry)
+Set up uptime monitoring (UptimeRobot)
+
+6.5 Phase 6 Deliverables
+Task
+Details
+Time
+Owner
+E2E test suite
+Playwright tests for all critical flows
+3 days
+Dev 1 + QA
+Security audit
+Penetration testing, RLS verification
+2 days
+Dev 1 + QA
+Performance tuning
+Optimize queries, lazy loading, caching
+2 days
+Dev 2
+Production deploy
+Deploy DB, Edge Functions, Next.js app
+1 day
+Dev 1
+Monitoring setup
+Logs, analytics, error tracking
+1 day
+DevOps
+Documentation
+API docs, deployment guide, user manual
+2 days
+Dev 2
+
+
+Test Phase 6: Run full E2E tests on staging environment. Verify no errors in Supabase logs. Check Lighthouse score >90 for all pages. Deploy to production and monitor for 48 hours before announcing launch.
+
+
+
+Appendix: Quick Reference
+A. Essential Commands
+# Start local Supabase
+supabase start
+
+# Create new migration
+supabase migration new migration_name
+
+# Apply migrations
+supabase db push
+
+# Reset local database
+supabase db reset
+
+# Generate TypeScript types from database
+supabase gen types typescript --local > types/supabase.ts
+
+# Deploy Edge Function
+supabase functions deploy function_name
+
+# Tail Edge Function logs
+supabase functions logs function_name
+
+
+B. Common Debugging Tips
+RLS blocking queries: Check RLS policies in Supabase dashboard, test with service role key
+Realtime not working: Verify table added to supabase_realtime publication
+File upload fails: Check storage bucket policies, verify file size/type
+AI parsing timeout: Increase API timeout, check Qwen API quota
+Charts not rendering: Check Chart.js version, verify data format
+Middleware redirect loop: Check auth.getUser() logic, verify cookie settings
+
+C. Team Communication
+Daily standups: 15 min sync at start of day
+Code reviews: All PRs reviewed by lead dev before merge
+Weekly demos: Show progress to stakeholders every Friday
+Deployment schedule: Deploy to staging Mon/Wed, production Friday 5pm
+
+D. Success Metrics
+Metric
+Target
+How to Measure
+Page load time
+< 2s (LCP)
+Lighthouse, Vercel Analytics
+AI parsing accuracy
+> 80% confidence
+Track ai_confidence field avg
+Uptime
+> 99.5%
+UptimeRobot
+Error rate
+< 1% of requests
+Sentry error tracking
+Test coverage
+> 70%
+Jest coverage report
+
+
+— End of Development Roadmap —
+Curator Medical Plus  |  Ready to Build  |  Good luck! 🚀

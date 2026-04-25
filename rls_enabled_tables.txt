@@ -1,0 +1,16 @@
+public.appointments
+public.audit_logs
+public.doctor_profiles
+public.folders
+public.health_summaries
+public.health_vitals
+public.lab_reports
+public.medication_reminders
+public.medicines
+public.notifications
+public.opd_live_consultations
+public.opd_queue
+public.opd_sessions
+public.prescriptions
+public.profiles
+public.reviews
